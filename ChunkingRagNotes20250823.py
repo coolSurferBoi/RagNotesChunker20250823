@@ -1,68 +1,68 @@
-import re
-import pandas as pd
+from regexAndChunkingToolsHoon import regexAndChunkingToolsHoon
+from dotenv import load_dotenv
+import chromadb
+from chromadb.utils import embedding_functions
+import os
+from openai import OpenAI
+# Initialize OpenAI client
+load_dotenv()
 
 # Read your markdown file
 with open("RagNotes20250823.md", "r", encoding="utf-8") as f:
     markdown_text = f.read()
+#
+regexChunkingTool = regexAndChunkingToolsHoon()
 
-def contains_strict_hash(s: str, n :int) -> bool:
-    hash_part = '#'*n
-    pattern = rf"^{hash_part}(?!#)"
-    return bool(re.match(pattern, s))
+#
+for block in regexChunkingTool.parse_markdown_blocks(markdown_text):
+    regexChunkingTool.addData(
+        block["section"],
+        block["subsection"],
+        block["topic"],
+        block["content"]
+    )
 
-sections = []
-subsections = []
-topics = []
-datas = []
+# Initialize ChromaDB client
+chroma_client = chromadb.PersistentClient(path="./RagChunkNotesHoon")
 
-def addData(sectionData,subsectionData,topicData,dataData):
-    sections.append(sectionData)
-    subsections.append(subsectionData)
-    topics.append(topicData)
-    datas.append(dataData)
 
-section = None
-subsection = None
-topic = None
-data = None
+# Define OpenAI embedding function
+embedding_function = embedding_functions.OpenAIEmbeddingFunction(
+    api_key=os.environ.get("OPENAI_API_KEY"),
+    model_name="text-embedding-3-small"
+)
 
-lines = markdown_text.split("\n")
-for line in lines:
-    sline = line.strip()
-    if sline:
-        # Set Section
-        if contains_strict_hash(sline,2):
-            if section:
-                addData(section,subsection,topic,data)
-                subsection = None
-                topic = None
-                data = None
-            section = sline.split(r'##')[1]
-        # Set Subsection
-        elif contains_strict_hash(sline,3):
-            if subsection:
-                addData(section,subsection,topic,data)
-                topic = None
-                data = None
-            subsection = sline.split(r'###')[1]
-        # Set topic
-        elif contains_strict_hash(sline,4):
-            if topic:
-                addData(section,subsection,topic,data)
-                data = None
-            topic = sline.split(r'####')[1]
-        else:
-            if data:
-                data += sline
-            else:
-                data = sline
+# Create a new collection
+collection = chroma_client.create_collection(
+    name="markdown_rag_notes",
+    embedding_function=embedding_function
+)
 
-df = pd.DataFrame({
-    "Section": sections,
-    "Subsection": subsections,
-    "Topic": topics,
-    "Data": datas
-})
+# Generate embeddings with text-embedding-3-small
+client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+documents = regexChunkingTool.getContent()
+embeddings = []
+for doc in documents:
+    response = client.embeddings.create(
+        model="text-embedding-3-small",
+        input=doc
+    )
+    embeddings.append(response.data[0].embedding)
 
-name = f"RAGNotesChunked_{pd.Timestamp.today().strftime("%Y%m%d")}"
-df.to_excel(f'{name}.xlsx',index=False)
+# Add to collection
+collection.add(
+    documents=documents,
+    embeddings=embeddings,
+    metadatas=[
+        {"section": s, "subsection": ss, "topic": t}
+        for s, ss, t in zip(regexChunkingTool.getSections(), regexChunkingTool.getSubsections(), regexChunkingTool.getTopics())
+    ],
+    ids=[str(i) for i in range(len(documents))]
+)
+
+results = collection.query(
+    query_texts=["tell me how relevancy of a document is measured"],
+    where={"subsection": "Precision and Recall"},
+    n_results=2
+)
+print(results)
